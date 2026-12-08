@@ -165,9 +165,13 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
 
     fun stampLine(lineIdx: Int, label: String) {
         if (!recordingCues || lineIdx < 0) return
+        if (recDraft.any { it.line == lineIdx }) {
+            recDraft = recDraft.filterNot { it.line == lineIdx }
+            return
+        }
         if (!recRunning) recRunning = true
         val t = kotlin.math.round(recSec * 10.0) / 10.0
-        recDraft = (recDraft.filterNot { it.line == lineIdx } + TimeAnchor(lineIdx, t, label.take(36))).sortedBy { it.sec }
+        recDraft = (recDraft + TimeAnchor(lineIdx, t, label.take(36))).sortedBy { it.sec }
     }
 
     fun togglePlay() {

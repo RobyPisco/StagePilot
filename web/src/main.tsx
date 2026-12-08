@@ -1347,10 +1347,14 @@ function Stage({
   }
   function stampLine(lineIdx: number, label: string) {
     if (!recording) return;
+    if (recDraft.some((c) => c.line === lineIdx)) {
+      setRecDraft((prev) => prev.filter((c) => c.line !== lineIdx));
+      return;
+    }
     if (!recRunning) setRecRunning(true);
     const t = Math.round(recSec * 10) / 10;
     setRecDraft((prev) =>
-      [...prev.filter((c) => c.line !== lineIdx), { line: lineIdx, sec: t, label: label.slice(0, 36) }].sort(
+      [...prev, { line: lineIdx, sec: t, label: label.slice(0, 36) }].sort(
         (a, b) => a.sec - b.sec,
       ),
     );
