@@ -152,14 +152,15 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
         val n = index + delta
         if (n in entries.indices) { playing = false; index = n }
     }
-    // cronometro per la registrazione delle ancore a tempo
+    // cronometro wall-clock per la registrazione delle ancore a tempo
     LaunchedEffect(recordingCues, recRunning) {
         if (!recordingCues || !recRunning) return@LaunchedEffect
-        var last = androidx.compose.runtime.withFrameNanos { it }
+        val baseSec = recSec
+        val startNano = System.nanoTime()
         while (recordingCues && recRunning) {
-            val now = androidx.compose.runtime.withFrameNanos { it }
-            recSec += (now - last) / 1_000_000_000.0
-            last = now
+            androidx.compose.runtime.withFrameNanos {
+                recSec = baseSec + (System.nanoTime() - startNano) / 1_000_000_000.0
+            }
         }
     }
 
@@ -489,7 +490,8 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
                                         .fillMaxWidth()
                                         .onGloballyPositioned { coords ->
                                             val y = coords.positionInParent().y.toInt()
-                                            lineOffsets[sourceLine] = y
+                                            val readZone = (scroll.viewportSize * 0.25f).toInt()
+                                            lineOffsets[sourceLine] = (y - readZone).coerceAtLeast(0)
                                             if (isFirstSection && l is SheetLine.Section) sectionOffsets[l.text] = y
                                         }
                                         .then(

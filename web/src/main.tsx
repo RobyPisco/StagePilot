@@ -1317,6 +1317,7 @@ function Stage({
     [recDraft, setRecDraft] = useState<TimeAnchor[]>([]);
   const sheet = useRef<HTMLDivElement>(null),
     clockRef = useRef(0),
+    recSecRef = useRef(0),
     item = set?.items[at],
     song = band.songs.find((s) => s.id === item?.id),
     next = set?.items[at + 1];
@@ -1338,10 +1339,15 @@ function Stage({
   function readOffsets(): Record<number, number> {
     const el = sheet.current;
     if (!el) return {};
+    const box = el.getBoundingClientRect();
+    const readZone = Math.round(el.clientHeight * 0.25);
     const out: Record<number, number> = {};
     el.querySelectorAll<HTMLElement>("[data-line]").forEach((node) => {
       const n = Number(node.dataset.line);
-      if (Number.isInteger(n)) out[n] = Math.max(0, node.offsetTop - 16);
+      if (Number.isInteger(n)) {
+        const y = node.getBoundingClientRect().top - box.top + el.scrollTop - readZone;
+        out[n] = Math.max(0, y);
+      }
     });
     return out;
   }
@@ -1352,7 +1358,7 @@ function Stage({
       return;
     }
     if (!recRunning) setRecRunning(true);
-    const t = Math.round(recSec * 10) / 10;
+    const t = Math.round(recSecRef.current * 10) / 10;
     setRecDraft((prev) =>
       [...prev, { line: lineIdx, sec: t, label: label.slice(0, 36) }].sort(
         (a, b) => a.sec - b.sec,
@@ -1366,6 +1372,8 @@ function Stage({
       setPlaying(false);
       setRecording(false);
       setRecRunning(false);
+      recSecRef.current = 0;
+      setRecSec(0);
       clockRef.current = 0;
     }
   }
@@ -1375,11 +1383,12 @@ function Stage({
   }, [at]);
   useEffect(() => {
     if (!recording || !recRunning) return;
-    let frame = 0,
-      last = performance.now();
-    const tick = (now: number) => {
-      setRecSec((s) => s + (now - last) / 1000);
-      last = now;
+    const startedAt = performance.now() - recSecRef.current * 1000;
+    let frame = 0;
+    const tick = () => {
+      const elapsed = (performance.now() - startedAt) / 1000;
+      recSecRef.current = elapsed;
+      setRecSec(elapsed);
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
@@ -1394,6 +1403,7 @@ function Stage({
     if (pts.length) {
       clockRef.current = el.scrollTop > 0 ? timeAtScrollY(el.scrollTop, pts) : 0;
     }
+    const startedAt = performance.now() - clockRef.current * 1000;
     let frame = 0,
       last = performance.now();
     const tick = (now: number) => {
@@ -1403,7 +1413,7 @@ function Stage({
       const dt = (now - last) / 1000;
       last = now;
       if (pts.length) {
-        clockRef.current += dt;
+        clockRef.current = (performance.now() - startedAt) / 1000;
         node.scrollTop = scrollYAtTime(clockRef.current, pts, maxS);
         if (clockRef.current >= pts[pts.length - 1].sec && node.scrollTop >= maxS - 1) {
           setPlaying(false);
@@ -1535,6 +1545,7 @@ function Stage({
             <Button
               onClick={() => {
                 setRecRunning(false);
+                recSecRef.current = 0;
                 setRecSec(0);
                 setRecDraft([]);
               }}
@@ -1633,6 +1644,7 @@ function Stage({
             if (!song) return;
             setPlaying(false);
             setRecDraft(song.cues || []);
+            recSecRef.current = 0;
             setRecSec(0);
             setRecRunning(false);
             setRecording((r) => !r);
