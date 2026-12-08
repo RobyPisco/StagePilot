@@ -396,7 +396,7 @@ private fun App(
                 })
                 LiveScreen(db=library.db.copy(opt=db.opt,bands=listOf(preview)),startIndex=bandLive.cue?.index?:0,store=store,
                     onClose={route="band"},liveState=bandLive,
-                    onLiveCue={i,p,skip,anchor,action->liveController.publish(i,p,skip,anchor,action)},
+                    onLiveCue={i,p,skip,anchor,action,posMs->liveController.publish(i,p,skip,anchor,action,posMs)},
                     onFollowingChange={liveController.follow(it)},
                     onPersonalSongChange={id,change->if(bandLive.role=="leader")store.updateSong(id,change)else liveController.updateSong(id,change)})
             }

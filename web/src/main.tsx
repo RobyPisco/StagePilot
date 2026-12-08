@@ -35,6 +35,7 @@ import {
 } from "lucide-react";
 import {
   type Song,
+  type TimeAnchor,
   type Band,
   type Setlist,
   type DB,
@@ -45,6 +46,9 @@ import {
   songDefaults,
   seconds,
   time,
+  buildAnchorPoints,
+  scrollYAtTime,
+  timeAtScrollY,
   duration,
   removeSong,
   transpose,
@@ -393,6 +397,12 @@ function App() {
           <Stage
             band={viewedBand}
             set={stageSet}
+            onSaveCues={(songId, cues) =>
+              void commit((_, b) => {
+                const s = b.songs.find((x) => x.id === songId);
+                if (s) s.cues = cues;
+              }, cues.length ? "Ancore a tempo salvate." : "Ancore a tempo rimosse.")
+            }
             onClose={() => {
               setPage(focus ? "practice" : "sets");
               setFocus(null);
@@ -1288,53 +1298,138 @@ function Sets({
 function Stage({
   band,
   set,
+  onSaveCues,
   onClose,
 }: {
   band: Band;
   set?: Setlist;
+  onSaveCues: (songId: string, cues: TimeAnchor[]) => void;
   onClose: () => void;
 }) {
   const [at, setAt] = useState(0),
     [playing, setPlaying] = useState(false),
     [steps, setSteps] = useState(0),
     [size, setSize] = useState(24),
-    [locked, setLocked] = useState(false);
+    [locked, setLocked] = useState(false),
+    [recording, setRecording] = useState(false),
+    [recRunning, setRecRunning] = useState(false),
+    [recSec, setRecSec] = useState(0),
+    [recDraft, setRecDraft] = useState<TimeAnchor[]>([]);
   const sheet = useRef<HTMLDivElement>(null),
+    clockRef = useRef(0),
     item = set?.items[at],
     song = band.songs.find((s) => s.id === item?.id),
     next = set?.items[at + 1];
+  const sectionLines = useMemo(
+    () =>
+      (song?.body || "")
+        .split("\n")
+        .map((raw, idx) =>
+          raw.trim().startsWith("#")
+            ? { line: idx, label: raw.trim().slice(1).trim() }
+            : null,
+        )
+        .filter((x): x is { line: number; label: string } => x !== null),
+    [song?.body],
+  );
+  const nextSection = sectionLines.find(
+    (s) => !recDraft.some((c) => c.line === s.line),
+  );
+  function readOffsets(): Record<number, number> {
+    const el = sheet.current;
+    if (!el) return {};
+    const out: Record<number, number> = {};
+    el.querySelectorAll<HTMLElement>("[data-line]").forEach((node) => {
+      const n = Number(node.dataset.line);
+      if (Number.isInteger(n)) out[n] = Math.max(0, node.offsetTop - 16);
+    });
+    return out;
+  }
+  function stampLine(lineIdx: number, label: string) {
+    if (!recording) return;
+    if (!recRunning) setRecRunning(true);
+    const t = Math.round(recSec * 10) / 10;
+    setRecDraft((prev) =>
+      [...prev.filter((c) => c.line !== lineIdx), { line: lineIdx, sec: t, label: label.slice(0, 36) }].sort(
+        (a, b) => a.sec - b.sec,
+      ),
+    );
+  }
   function go(n: number) {
     if (set && at + n >= 0 && at + n < set.items.length) {
       setAt(at + n);
       setSteps(0);
       setPlaying(false);
+      setRecording(false);
+      setRecRunning(false);
+      clockRef.current = 0;
     }
   }
   useEffect(() => {
     if (sheet.current) sheet.current.scrollTop = 0;
+    clockRef.current = 0;
   }, [at]);
   useEffect(() => {
-    if (!playing) return;
+    if (!recording || !recRunning) return;
     let frame = 0,
       last = performance.now();
     const tick = (now: number) => {
-      const el = sheet.current;
-      if (!el) return;
-      const max = el.scrollHeight - el.clientHeight;
-      el.scrollTop +=
-        (((now - last) / 1000) * max) / (seconds(song?.dur) || 180);
+      setRecSec((s) => s + (now - last) / 1000);
       last = now;
-      if (el.scrollTop >= max) {
-        setPlaying(false);
-        return;
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [recording, recRunning]);
+  useEffect(() => {
+    if (!playing) return;
+    const el = sheet.current;
+    if (!el) return;
+    const max = el.scrollHeight - el.clientHeight;
+    const pts = buildAnchorPoints(song?.cues, readOffsets(), max, seconds(song?.dur));
+    if (pts.length) {
+      clockRef.current = el.scrollTop > 0 ? timeAtScrollY(el.scrollTop, pts) : 0;
+    }
+    let frame = 0,
+      last = performance.now();
+    const tick = (now: number) => {
+      const node = sheet.current;
+      if (!node) return;
+      const maxS = node.scrollHeight - node.clientHeight;
+      const dt = (now - last) / 1000;
+      last = now;
+      if (pts.length) {
+        clockRef.current += dt;
+        node.scrollTop = scrollYAtTime(clockRef.current, pts, maxS);
+        if (clockRef.current >= pts[pts.length - 1].sec && node.scrollTop >= maxS - 1) {
+          setPlaying(false);
+          return;
+        }
+      } else {
+        node.scrollTop += (dt * maxS) / (seconds(song?.dur) || 180);
+        if (node.scrollTop >= maxS) {
+          setPlaying(false);
+          return;
+        }
       }
       frame = requestAnimationFrame(tick);
     };
     frame = requestAnimationFrame(tick);
     return () => cancelAnimationFrame(frame);
-  }, [playing, song?.dur]);
+  }, [playing, song?.dur, song?.cues, size]);
   useEffect(() => {
     const listener = (e: KeyboardEvent) => {
+      if (recording) {
+        if (e.key === " " && nextSection) {
+          e.preventDefault();
+          stampLine(nextSection.line, nextSection.label);
+        }
+        if (e.key === "Escape") {
+          setRecording(false);
+          setRecRunning(false);
+        }
+        return;
+      }
       if (e.key === "ArrowRight" || e.key === "PageDown") {
         e.preventDefault();
         go(1);
@@ -1351,7 +1446,7 @@ function Stage({
     };
     window.addEventListener("keydown", listener);
     return () => window.removeEventListener("keydown", listener);
-  }, [at, set]);
+  }, [at, set, recording, recRunning, recSec, nextSection]);
   useEffect(() => {
     let lock: { release: () => Promise<void> } | undefined;
     const nav = navigator as Navigator & {
@@ -1400,6 +1495,69 @@ function Stage({
           {transpose(song?.key || "", steps)}
         </span>
       </div>
+      {recording && song && (
+        <div
+          className="sp-row sp-between"
+          style={{
+            padding: "10px 22px",
+            background: "rgba(126,184,255,0.12)",
+            borderBottom: "1px solid var(--sp-border)",
+          }}
+        >
+          <div style={{ fontSize: 13 }}>
+            <strong style={{ color: "var(--sp-accent)", marginRight: 10 }}>
+              ● ANCORE · {time(Math.floor(recSec))}.
+              {Math.floor(recSec * 10) % 10} · {recDraft.length} segnate
+            </strong>
+            <span className="sp-tiny">
+              Avvia il brano esterno e clicca le sezioni/righe (o premi Spazio)
+            </span>
+          </div>
+          <div className="sp-row">
+            <Button
+              primary={recRunning}
+              onClick={() => setRecRunning((r) => !r)}
+            >
+              {recRunning ? "Pausa" : "Avvia"}
+            </Button>
+            {nextSection && (
+              <Button
+                primary
+                onClick={() => stampLine(nextSection.line, nextSection.label)}
+              >
+                Segna: {nextSection.label}
+              </Button>
+            )}
+            <Button
+              onClick={() => {
+                setRecRunning(false);
+                setRecSec(0);
+                setRecDraft([]);
+              }}
+            >
+              Azzera
+            </Button>
+            <Button
+              primary
+              onClick={() => {
+                onSaveCues(song.id, recDraft);
+                setRecording(false);
+                setRecRunning(false);
+              }}
+            >
+              Salva ancore
+            </Button>
+            <Button
+              onClick={() => {
+                setRecording(false);
+                setRecRunning(false);
+              }}
+            >
+              Annulla
+            </Button>
+          </div>
+        </div>
+      )}
       <div
         ref={sheet}
         className="sp-stage-chart"
@@ -1412,7 +1570,13 @@ function Stage({
           <div className="sp-note">{song.notes.Tutti}</div>
         )}
         {song ? (
-          <Chart body={song.body} steps={steps} />
+          <Chart
+            body={song.body}
+            steps={steps}
+            cues={recording ? recDraft : song.cues}
+            recording={recording}
+            onStampLine={stampLine}
+          />
         ) : (
           <div className="sp-empty">
             {item?.label || "Aggiungi un brano alla scaletta."}
@@ -1447,9 +1611,31 @@ function Stage({
             +
           </button>
         </div>
-        <Button primary disabled={!song} onClick={() => setPlaying((p) => !p)}>
+        <Button
+          primary
+          disabled={!song || recording}
+          onClick={() => setPlaying((p) => !p)}
+        >
           {playing ? <Pause /> : <Play />}
-          {playing ? "Pausa" : "Scorri"}
+          {playing
+            ? "Pausa"
+            : song?.cues?.length
+              ? `Scorri (${song.cues.length} ancore)`
+              : "Scorri"}
+        </Button>
+        <Button
+          disabled={!song}
+          onClick={() => {
+            if (!song) return;
+            setPlaying(false);
+            setRecDraft(song.cues || []);
+            setRecSec(0);
+            setRecRunning(false);
+            setRecording((r) => !r);
+          }}
+        >
+          <Clock3 />
+          {song?.cues?.length ? `Ancore (${song.cues.length})` : "Ancore"}
         </Button>
         <button
           className="sp-iconbtn"

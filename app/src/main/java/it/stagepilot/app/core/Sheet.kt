@@ -54,9 +54,12 @@ data class SheetOpts(
    con lui le righe che erano di solo testo. plain = lo specchio: spariscono
    gli accordi e le righe di soli accordi; le intestazioni restano. */
 fun renderSheet(body: String?, o: SheetOpts = SheetOpts()): List<SheetLine> =
-    (body ?: "").split("\n").mapNotNull { raw ->
+    renderSheetIndexed(body, o).map { it.second }
+
+fun renderSheetIndexed(body: String?, o: SheetOpts = SheetOpts()): List<Pair<Int, SheetLine>> =
+    (body ?: "").split("\n").mapIndexedNotNull { idx, raw ->
         val line = raw.trimEnd('\r')
-        when {
+        val item: SheetLine? = when {
             line.isBlank() -> SheetLine.Blank
             line.trim().startsWith("#") -> SheetLine.Section(line.replace(Regex("""^\s*#\s?"""), ""))
             // la tablatura resta com'è (a spaziatura fissa); a chi canta non serve
@@ -82,6 +85,7 @@ fun renderSheet(body: String?, o: SheetOpts = SheetOpts()): List<SheetLine> =
                 }
             }
         }
+        item?.let { idx to it }
     }
 
 /** La mia nota prima di tutto, poi quella di arrangiamento che vale per la

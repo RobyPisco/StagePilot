@@ -67,7 +67,7 @@ class BandLiveController(context:Context) {
                     } catch(e:LiveSessionEnded){if(epoch==generation)state.update{it.copy(connected=false,following=false,message=e.message.orEmpty())};break
                     } catch(e:CancellationException){throw e}
                       catch(e:Exception){if(epoch==generation)state.update{it.copy(connected=false,message="Collegamento perso. Il chart resta disponibile; riprovo…")}}
-                    delay(if(state.value.connected)350 else 1500)
+                    delay(if(state.value.connected)120 else 1500)
                 }
             } catch(e:CancellationException){throw e}
               catch(e:Exception){if(epoch==generation)state.value=BandLiveState(message=e.message?:"Collegamento non riuscito.")}
@@ -80,7 +80,7 @@ class BandLiveController(context:Context) {
         }.onFailure{state.value=BandLiveState(message="Non c’è ancora una sessione salvata sul tablet.")}
     }
     fun follow(value:Boolean){state.update{it.copy(following=value)}}
-    fun publish(index:Int,playing:Boolean,skipLead:Boolean,anchor:String,action:Long){room?.publish(index,playing,skipLead,anchor,action)}
+    fun publish(index:Int,playing:Boolean,skipLead:Boolean,anchor:String,action:Long,positionMs:Long=0L){room?.publish(index,playing,skipLead,anchor,action,positionMs)}
     fun updateSong(id:String,change:(Song)->Song){state.update{s->s.copy(library=s.library?.let{lib->lib.copy(db=lib.db.copy(bands=lib.db.bands.map{b->b.copy(songs=b.songs.map{if(it.id==id)change(it)else it})}))})}}
     fun stop(){generation++;job?.cancel();job=null;server?.stop();server=null;room=null;state.value=BandLiveState()}
     fun close(){stop();scope.cancel()}

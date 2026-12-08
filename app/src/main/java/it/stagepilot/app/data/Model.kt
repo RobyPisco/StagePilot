@@ -34,6 +34,13 @@ object BpmSerializer : KSerializer<Int?> {
 }
 
 @Serializable
+data class TimeAnchor(
+    val line: Int,
+    val sec: Double,
+    val label: String = "",
+)
+
+@Serializable
 data class Song(
     val id: String,
     val title: String = "",
@@ -56,6 +63,8 @@ data class Song(
     val energy: Int = 3,
     val practice: String = "",
     val source: String = "",
+    /** ancore a tempo (riga nel testo -> secondo esatto) per lo scorrimento guidato */
+    val cues: List<TimeAnchor> = emptyList(),
 )
 
 @Serializable

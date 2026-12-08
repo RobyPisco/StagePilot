@@ -34,6 +34,15 @@ def validate_db(db):
             if not isinstance(song.get('title', ''), str) or not isinstance(song.get('body', ''), str): raise ValueError('Titolo o testo non valido.')
             if song.get('bpm') not in (None, '') and (type(song['bpm']) is not int or not 20 <= song['bpm'] <= 400): raise ValueError('BPM fuori intervallo (20–400).')
             if song.get('status', 'study') not in ('study', 'rehearse', 'ready'): raise ValueError('Stato del brano non valido.')
+            if 'cues' in song:
+                cues = song['cues']
+                if not isinstance(cues, list) or any(
+                    not isinstance(c, dict) or type(c.get('line')) is not int or c['line'] < 0
+                    or type(c.get('sec')) not in (int, float) or c['sec'] < 0
+                    or not isinstance(c.get('label', ''), str)
+                    for c in cues
+                ):
+                    raise ValueError('Ancore a tempo non valide.')
         for st in band.get('sets', []):
             if not isinstance(st.get('items', []), list): raise ValueError('Scaletta non valida.')
             for item in st.get('items', []):

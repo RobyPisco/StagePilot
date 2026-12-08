@@ -6,7 +6,7 @@ import java.security.MessageDigest
 import java.security.SecureRandom
 import java.util.UUID
 
-@Serializable data class LiveCue(val session: String, val sequence: Long = 0, val index: Int = 0, val playing: Boolean = false, val skipLead: Boolean = false, val anchor: String = "", val action: Long = 0)
+@Serializable data class LiveCue(val session: String, val sequence: Long = 0, val index: Int = 0, val playing: Boolean = false, val skipLead: Boolean = false, val anchor: String = "", val action: Long = 0, val positionMs: Long = 0L)
 @Serializable data class LiveLibrary(val session: String, val db: DB, val protocol:Int = 1)
 
 /** Immutable set snapshot: live commands never write to either library. */
@@ -14,9 +14,9 @@ class LiveRoom(val library: LiveLibrary, val code: String = (100000 + SecureRand
     private var cue = LiveCue(library.session)
     private val peers = mutableMapOf<String,Long>()
     @Synchronized fun current() = cue
-    @Synchronized fun publish(index:Int,playing:Boolean,skipLead:Boolean=false,anchor:String="",action:Long=0) {
+    @Synchronized fun publish(index:Int,playing:Boolean,skipLead:Boolean=false,anchor:String="",action:Long=0,positionMs:Long=0L) {
         require(index in library.db.band.curSet!!.items.indices)
-        val next=LiveCue(library.session,cue.sequence,index,playing,skipLead,anchor,action)
+        val next=LiveCue(library.session,cue.sequence,index,playing,skipLead,anchor,action,positionMs.coerceAtLeast(0L))
         if(next!=cue) cue=next.copy(sequence=cue.sequence+1)
     }
     fun authorized(value:String?):Boolean = value != null && value.length==6 && MessageDigest.isEqual(code.toByteArray(),value.toByteArray())

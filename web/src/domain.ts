@@ -1,3 +1,8 @@
+export type TimeAnchor = {
+  line: number;
+  sec: number;
+  label?: string;
+};
 export type Song = {
   id: string;
   title: string;
@@ -16,6 +21,7 @@ export type Song = {
   scroll: number;
   lead: number;
   source: string;
+  cues?: TimeAnchor[];
 };
 export type Item = {
   type: "song" | "mark";
@@ -137,6 +143,80 @@ export function seconds(d: string | undefined) {
 }
 export function time(n: number) {
   return `${Math.floor(Math.max(0, n) / 60)}:${String(Math.floor(Math.max(0, n) % 60)).padStart(2, "0")}`;
+}
+export type ScrollPoint = { sec: number; y: number };
+export function buildAnchorPoints(
+  cues: TimeAnchor[] | undefined,
+  lineOffsets: Record<number, number>,
+  maxScroll: number,
+  totalDurSecs: number,
+): ScrollPoint[] {
+  if (!cues?.length || maxScroll <= 0) return [];
+  const mapped = cues
+    .filter((c) => c.sec >= 0 && lineOffsets[c.line] !== undefined)
+    .slice()
+    .sort((a, b) => a.sec - b.sec)
+    .map((c) => ({
+      sec: c.sec,
+      y: Math.max(0, Math.min(maxScroll, lineOffsets[c.line])),
+    }));
+  if (!mapped.length) return [];
+  const out: ScrollPoint[] = [];
+  if (mapped[0].sec > 0) out.push({ sec: 0, y: 0 });
+  for (const p of mapped) {
+    if (out.length && p.sec <= out[out.length - 1].sec) {
+      out[out.length - 1] = {
+        sec: p.sec,
+        y: Math.max(out[out.length - 1].y, p.y),
+      };
+    } else {
+      out.push({
+        sec: p.sec,
+        y: out.length ? Math.max(out[out.length - 1].y, p.y) : p.y,
+      });
+    }
+  }
+  const last = out[out.length - 1];
+  const endSec = totalDurSecs > last.sec + 1 ? totalDurSecs : last.sec + 12;
+  if (last.y < maxScroll) out.push({ sec: endSec, y: maxScroll });
+  return out;
+}
+export function scrollYAtTime(
+  t: number,
+  points: ScrollPoint[],
+  maxScroll: number,
+): number {
+  if (!points.length || maxScroll <= 0) return 0;
+  if (t <= points[0].sec) return Math.max(0, Math.min(maxScroll, points[0].y));
+  const last = points[points.length - 1];
+  if (t >= last.sec) return Math.max(0, Math.min(maxScroll, last.y));
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i],
+      b = points[i + 1];
+    if (t <= b.sec) {
+      const span = Math.max(0.001, b.sec - a.sec);
+      const frac = Math.max(0, Math.min(1, (t - a.sec) / span));
+      return Math.max(0, Math.min(maxScroll, a.y + (b.y - a.y) * frac));
+    }
+  }
+  return Math.max(0, Math.min(maxScroll, last.y));
+}
+export function timeAtScrollY(y: number, points: ScrollPoint[]): number {
+  if (!points.length) return 0;
+  if (y <= points[0].y) return points[0].sec;
+  const last = points[points.length - 1];
+  if (y >= last.y) return last.sec;
+  for (let i = 0; i < points.length - 1; i++) {
+    const a = points[i],
+      b = points[i + 1];
+    if (y <= b.y) {
+      const dy = b.y - a.y;
+      if (dy <= 0.5) return a.sec;
+      const frac = Math.max(0, Math.min(1, (y - a.y) / dy));
+      return a.sec + (b.sec - a.sec) * frac;
+    }
+  }
+  return last.sec;
 }
 export function duration(band: Band, set?: Setlist) {
   return (

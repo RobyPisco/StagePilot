@@ -62,13 +62,16 @@ import androidx.compose.ui.unit.sp
 import it.stagepilot.app.core.SheetLine
 import it.stagepilot.app.core.SheetOpts
 import it.stagepilot.app.core.SpeedBasis
+import it.stagepilot.app.core.buildAnchorPoints
+import it.stagepilot.app.core.scrollYAtTime
 import it.stagepilot.app.core.speedBasis
+import it.stagepilot.app.core.timeAtScrollY
 import it.stagepilot.app.core.flatFor
 import it.stagepilot.app.core.keyLabel
 import it.stagepilot.app.core.mmss
 import it.stagepilot.app.core.notesFor
 import it.stagepilot.app.core.ordinals
-import it.stagepilot.app.core.renderSheet
+import it.stagepilot.app.core.renderSheetIndexed
 import it.stagepilot.app.core.roman
 import it.stagepilot.app.core.secs
 import it.stagepilot.app.core.speedFor
@@ -82,6 +85,7 @@ import it.stagepilot.app.data.entries
 import it.stagepilot.app.data.SetItem
 import it.stagepilot.app.data.BandLiveState
 import it.stagepilot.app.data.Song
+import it.stagepilot.app.data.TimeAnchor
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.CancellationException
@@ -93,7 +97,7 @@ import kotlinx.coroutines.ensureActive
 @OptIn(ExperimentalLayoutApi::class, ExperimentalFoundationApi::class)
 @Composable
 fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveState: BandLiveState? = null,
-    onLiveCue: ((Int,Boolean,Boolean,String,Long)->Unit)? = null, onFollowingChange: ((Boolean)->Unit)? = null,
+    onLiveCue: ((Int,Boolean,Boolean,String,Long,Long)->Unit)? = null, onFollowingChange: ((Boolean)->Unit)? = null,
     onPersonalSongChange: ((String,(Song)->Song)->Unit)? = null) {
     val band = db.band
     val opt = db.opt
@@ -118,7 +122,13 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
     var liveAnchor by remember(index) { mutableStateOf("") }
     var liveAction by remember { androidx.compose.runtime.mutableLongStateOf(0) }
     var appliedAction by remember(liveState?.library?.session) { androidx.compose.runtime.mutableLongStateOf(-1) }
-    val sectionOffsets=remember(index) {mutableMapOf<String,Int>()}
+    val sectionOffsets = remember(index) { mutableMapOf<String, Int>() }
+    val lineOffsets = remember(index) { mutableMapOf<Int, Int>() }
+    var songClockSec by remember(index) { mutableStateOf(0.0) }
+    var recordingCues by remember(index) { mutableStateOf(false) }
+    var recRunning by remember(index) { mutableStateOf(false) }
+    var recSec by remember(index) { mutableStateOf(0.0) }
+    var recDraft by remember(index) { mutableStateOf<List<TimeAnchor>>(emptyList()) }
     fun personalSong(id:String,change:(Song)->Song) { if(onPersonalSongChange!=null)onPersonalSongChange(id,change) else store.updateSong(id,change) }
     fun freeReading(){if(liveState?.role=="follower")onFollowingChange?.invoke(false)}
     val next = entries.getOrNull(index + 1)
@@ -142,17 +152,35 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
         val n = index + delta
         if (n in entries.indices) { playing = false; index = n }
     }
+    // cronometro per la registrazione delle ancore a tempo
+    LaunchedEffect(recordingCues, recRunning) {
+        if (!recordingCues || !recRunning) return@LaunchedEffect
+        var last = androidx.compose.runtime.withFrameNanos { it }
+        while (recordingCues && recRunning) {
+            val now = androidx.compose.runtime.withFrameNanos { it }
+            recSec += (now - last) / 1_000_000_000.0
+            last = now
+        }
+    }
+
+    fun stampLine(lineIdx: Int, label: String) {
+        if (!recordingCues || lineIdx < 0) return
+        if (!recRunning) recRunning = true
+        val t = kotlin.math.round(recSec * 10.0) / 10.0
+        recDraft = (recDraft.filterNot { it.line == lineIdx } + TimeAnchor(lineIdx, t, label.take(36))).sortedBy { it.sec }
+    }
+
     fun togglePlay() {
         freeReading()
-        if (entry !is Entry.Track) return
+        if (entry !is Entry.Track || recordingCues) return
         if (playing) { playing = false; return }
         if (scroll.maxValue <= 0) return
         scope.launch {
-            if (scroll.value >= scroll.maxValue) { scroll.scrollTo(0); skipLead = false }
+            if (scroll.value >= scroll.maxValue) { scroll.scrollTo(0); skipLead = false; songClockSec = 0.0 }
             playing = true
         }
     }
-    LaunchedEffect(index) { scroll.scrollTo(0) }
+    LaunchedEffect(index) { scroll.scrollTo(0); songClockSec = 0.0 }
     val remote=liveState?.cue
     LaunchedEffect(remote?.sequence,liveState?.following) {
         if(liveState?.role=="follower"&&liveState.following&&remote!=null) index=remote.index.coerceIn(0,entries.lastIndex)
@@ -160,17 +188,36 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
     LaunchedEffect(index,remote?.sequence,liveState?.following) {
         if(liveState?.role=="follower"&&liveState.following&&remote!=null&&index==remote.index) {
             skipLead=remote.skipLead;playing=remote.playing
+            if(remote.positionMs > 0L) {
+                val remoteSec = remote.positionMs / 1000.0
+                if (kotlin.math.abs(songClockSec - remoteSec) > 0.6) {
+                    songClockSec = remoteSec
+                    val trk = entry as? Entry.Track
+                    if (trk != null && trk.song.cues.isNotEmpty() && scroll.maxValue > 0) {
+                        val pts = buildAnchorPoints(trk.song.cues, lineOffsets, scroll.maxValue.toFloat(), secs(trk.song.dur))
+                        if (pts.isNotEmpty()) scroll.scrollTo(scrollYAtTime(remoteSec, pts, scroll.maxValue.toFloat()).toInt())
+                    }
+                }
+            }
             if(remote.action!=appliedAction) {
                 appliedAction=remote.action
                 if(remote.anchor.isNotBlank()) {
                     repeat(8){ if(remote.anchor!="@top"&&remote.anchor !in sectionOffsets) {androidx.compose.runtime.withFrameNanos{it}} }
+                    if (remote.anchor == "@top") songClockSec = 0.0
                     scroll.scrollTo(if(remote.anchor=="@top")0 else sectionOffsets[remote.anchor]?:scroll.value)
                 }
             }
         }
     }
     LaunchedEffect(index,playing,skipLead,liveAnchor,liveAction,liveState?.role) {
-        if(liveState?.role=="leader")onLiveCue?.invoke(index,playing,skipLead,liveAnchor,liveAction)
+        if(liveState?.role=="leader")onLiveCue?.invoke(index,playing,skipLead,liveAnchor,liveAction,(songClockSec * 1000.0).toLong())
+    }
+    LaunchedEffect(playing, index, liveState?.role) {
+        if (liveState?.role != "leader" || !playing) return@LaunchedEffect
+        while (playing) {
+            delay(500)
+            onLiveCue?.invoke(index, playing, skipLead, liveAnchor, liveAction, (songClockSec * 1000.0).toLong())
+        }
     }
 
     // battito: lampeggio (striscia e cerchio) e, se lo accendi toccando il cerchio, il tic del metronomo
@@ -200,24 +247,50 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
             }
         }
         leadRemaining = 0
+        val initPts = buildAnchorPoints(first.song.cues, lineOffsets, scroll.maxValue.toFloat(), secs(first.song.dur))
+        if (initPts.isNotEmpty() && scroll.value > 0 && songClockSec <= 0.0) {
+            songClockSec = timeAtScrollY(scroll.value.toFloat(), initPts)
+        }
         var last = androidx.compose.runtime.withFrameNanos { it }
         var carry = 0f
+        var dragged = false
         while (playing) {
             val now = androidx.compose.runtime.withFrameNanos { it }
             val dt = (now - last) / 1_000_000_000f
             last = now
             val song = (currentEntry as? Entry.Track)?.song ?: break
             if (scroll.maxValue <= 0 || scroll.value >= scroll.maxValue) { playing = false; break }
-            if (scroll.isScrollInProgress) { carry = 0f; continue }
-            carry += speedFor(scroll.maxValue.toFloat(), basisNow, song.scroll, song.lead) * dt
-            val px = carry.toInt()
-            if (px > 0) {
-                try { scroll.scrollBy(px.toFloat()); carry -= px }
-                catch (e: CancellationException) {
-                    // A touch gesture may cancel this single scroll mutation.
-                    // Preserve effect cancellation, but resume after a manual drag.
-                    currentCoroutineContext().ensureActive()
-                    carry = 0f
+            val pts = buildAnchorPoints(song.cues, lineOffsets, scroll.maxValue.toFloat(), secs(song.dur))
+            if (scroll.isScrollInProgress) { carry = 0f; dragged = true; continue }
+            if (pts.isNotEmpty()) {
+                if (dragged) {
+                    songClockSec = timeAtScrollY(scroll.value.toFloat(), pts)
+                    dragged = false
+                }
+                val rate = if (song.scroll > 0.0) song.scroll else 1.0
+                songClockSec += dt.toDouble() * rate
+                val targetY = scrollYAtTime(songClockSec, pts, scroll.maxValue.toFloat()).toInt()
+                val diff = targetY - scroll.value
+                if (diff != 0) {
+                    try { scroll.scrollBy(diff.toFloat()) }
+                    catch (e: CancellationException) {
+                        currentCoroutineContext().ensureActive()
+                    }
+                }
+                if (songClockSec >= pts.last().sec && scroll.value >= scroll.maxValue) { playing = false; break }
+            } else {
+                dragged = false
+                songClockSec += dt.toDouble()
+                carry += speedFor(scroll.maxValue.toFloat(), basisNow, song.scroll, song.lead) * dt
+                val px = carry.toInt()
+                if (px > 0) {
+                    try { scroll.scrollBy(px.toFloat()); carry -= px }
+                    catch (e: CancellationException) {
+                        // A touch gesture may cancel this single scroll mutation.
+                        // Preserve effect cancellation, but resume after a manual drag.
+                        currentCoroutineContext().ensureActive()
+                        carry = 0f
+                    }
                 }
             }
         }
@@ -307,6 +380,48 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
                 if(session.role=="follower") GhostButton(if(session.following)"Lettura libera" else "Segui capofila") {onFollowingChange?.invoke(!session.following)}
             }
         }
+        if (recordingCues && entry is Entry.Track) {
+            val song = entry.song
+            val sectionLines = remember(song.body) {
+                song.body.split("\n").mapIndexedNotNull { idx, raw ->
+                    val t = raw.trim()
+                    if (t.startsWith("#")) idx to t.removePrefix("#").trim() else null
+                }
+            }
+            val nextUnmarkedSection = sectionLines.firstOrNull { (idx, _) -> recDraft.none { it.line == idx } }
+            Column(
+                Modifier.fillMaxWidth().background(Palco.AmberDeep).padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        "● ANCORE · ${mmss(recSec.toInt())}.${((recSec * 10).toInt() % 10)} · ${recDraft.size} segnate",
+                        color = Palco.Amber, fontFamily = Mono, fontWeight = FontWeight.Bold, fontSize = 13.sp,
+                        modifier = Modifier.weight(1f),
+                    )
+                    Text(
+                        "Tocca una sezione o riga al volo",
+                        color = Palco.Dim, fontFamily = Sans, fontSize = 11.sp,
+                    )
+                }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ToolButton(if (recRunning) "Pausa" else "Avvia", active = recRunning) { recRunning = !recRunning }
+                    if (nextUnmarkedSection != null) {
+                        ToolButton("Segna: ${nextUnmarkedSection.second}", active = true) {
+                            stampLine(nextUnmarkedSection.first, nextUnmarkedSection.second)
+                            lineOffsets[nextUnmarkedSection.first]?.let { y -> scope.launch { scroll.animateScrollTo(y) } }
+                        }
+                    }
+                    ToolButton("Azzera") { recRunning = false; recSec = 0.0; recDraft = emptyList() }
+                    ToolButton("Salva", active = true) {
+                        val saved = recDraft.sortedBy { it.sec }
+                        store.updateSong(song.id) { it.copy(cues = saved) }
+                        recordingCues = false; recRunning = false; recSec = 0.0
+                    }
+                    ToolButton("Annulla") { recordingCues = false; recRunning = false; recSec = 0.0 }
+                }
+            }
+        }
 
         // chart
         Box(
@@ -324,7 +439,7 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
                     val song = entry.song
                     val keyShown = transpose(song.key, song.tr)
                     val lines = remember(song.body, song.tr, struct, opt.notation, opt.accid, opt.roots, opt.plain) {
-                        renderSheet(
+                        renderSheetIndexed(
                             song.body,
                             SheetOpts(
                                 tr = song.tr, struct = struct, ital = opt.italian,
@@ -349,10 +464,56 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
                                 Text(txt, color = Palco.Ink, fontFamily = Condensed, fontSize = 15.sp)
                             }
                         }
-                        val seen=mutableSetOf<String>()
-                        lines.forEach { l ->
-                            if(l is SheetLine.Section && seen.add(l.text)) Box(Modifier.onGloballyPositioned {sectionOffsets[l.text]=it.positionInParent().y.toInt()}) {SheetLineView(l,opt.fs,opt.caps)}
-                            else SheetLineView(l,opt.fs,opt.caps)
+                        val activeCues = remember(recordingCues, recDraft, song.cues) {
+                            (if (recordingCues) recDraft else song.cues).associateBy { it.line }
+                        }
+                        val seen = mutableSetOf<String>()
+                        lines.forEach { (sourceLine, l) ->
+                            if (l is SheetLine.Blank) {
+                                SheetLineView(l, opt.fs, opt.caps)
+                            } else {
+                                val isFirstSection = l is SheetLine.Section && seen.add(l.text)
+                                val cue = activeCues[sourceLine]
+                                val cueLabel = when (l) {
+                                    is SheetLine.Section -> l.text
+                                    is SheetLine.Lyric -> l.segs.joinToString("") { it.text }.trim().ifBlank { l.segs.joinToString(" ") { it.chord }.trim() }
+                                    is SheetLine.Tab -> "Tab"
+                                    SheetLine.Blank -> ""
+                                }
+                                Row(
+                                    Modifier
+                                        .fillMaxWidth()
+                                        .onGloballyPositioned { coords ->
+                                            val y = coords.positionInParent().y.toInt()
+                                            lineOffsets[sourceLine] = y
+                                            if (isFirstSection && l is SheetLine.Section) sectionOffsets[l.text] = y
+                                        }
+                                        .then(
+                                            if (recordingCues) Modifier
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (cue != null) Palco.AmberDeep else androidx.compose.ui.graphics.Color.Transparent)
+                                                .clickable { stampLine(sourceLine, cueLabel) }
+                                            else Modifier
+                                        ),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                ) {
+                                    Box(Modifier.weight(1f)) { SheetLineView(l, opt.fs, opt.caps) }
+                                    if (cue != null) {
+                                        Text(
+                                            mmss(cue.sec.toInt()),
+                                            color = if (recordingCues) Palco.OnAmber else Palco.Amber,
+                                            fontFamily = Mono,
+                                            fontWeight = FontWeight.SemiBold,
+                                            fontSize = 11.sp,
+                                            modifier = Modifier
+                                                .padding(start = 6.dp)
+                                                .clip(RoundedCornerShape(6.dp))
+                                                .background(if (recordingCues) Palco.Amber else Palco.AmberDeep)
+                                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -464,6 +625,32 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
                 )
                 ToolButton("+") { personalSong(s.id) { it.copy(scroll = stepSpeed(it.scroll, +1)) } }
             }
+            if (liveState?.role != "follower") Row(
+                Modifier.fillMaxWidth().background(Palco.Panel).padding(start = 18.dp, end = 12.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("Ancore a tempo", color = Palco.Dim, fontFamily = Condensed, fontSize = 14.sp)
+                    Text(
+                        if (s.cues.isEmpty()) "nessuna ancora: scorre a velocità fissa"
+                        else "${s.cues.size} ancore attive: segue i tempi registrati",
+                        color = if (s.cues.isNotEmpty()) Palco.Amber else Palco.Dim,
+                        fontFamily = Condensed, fontSize = 11.sp,
+                    )
+                }
+                ToolButton(if (s.cues.isEmpty()) "Registra ancore" else "Modifica", active = recordingCues) {
+                    playing = false
+                    recDraft = s.cues
+                    recSec = 0.0
+                    recRunning = false
+                    recordingCues = true
+                    toolsOpen = false
+                }
+                if (s.cues.isNotEmpty()) {
+                    ToolButton("Cancella") { store.updateSong(s.id) { it.copy(cues = emptyList()) } }
+                }
+            }
         }
 
         if (entry is Entry.Track) Row(
@@ -472,10 +659,13 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
         ) {
             Text(
                 when {
+                    recordingCues -> "Modalità ancore: avvia il brano esterno e tocca le sezioni/righe al cambio"
                     leadRemaining > 0 -> "Scorrimento tra ${leadRemaining}s"
                     scroll.maxValue <= 0 -> "Il brano è tutto visibile. Aumenta il testo in Opzioni per scorrerlo."
+                    playing && entry.song.cues.isNotEmpty() -> "Ancore attive (${entry.song.cues.size}) · ${mmss(songClockSec.toInt())}"
                     playing -> "Scorrimento attivo"
                     scroll.value >= scroll.maxValue -> "Fine del brano · Play riparte dall’inizio"
+                    entry.song.cues.isNotEmpty() -> "Play segue ${entry.song.cues.size} ancore a tempo"
                     else -> "Play avvia lo scorrimento" + if (!skipLead && scroll.value == 0 && entry.song.lead > 0) " dopo ${entry.song.lead}s di attesa" else ""
                 },
                 color = if (playing) Palco.Amber else Palco.Dim, fontFamily = Sans, fontSize = 12.sp,
@@ -492,7 +682,7 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
             Control(if (playing) Ic.Pause else Ic.Play, if (playing) "Pausa" else "Play", primary = true, active = playing) {
                 togglePlay()
             }
-            Control(Ic.Stop, "Stop") { freeReading(); playing = false; skipLead = false; liveAnchor="@top";liveAction++;scope.launch { scroll.animateScrollTo(0) } }
+            Control(Ic.Stop, "Stop") { freeReading(); playing = false; skipLead = false; songClockSec = 0.0; liveAnchor="@top";liveAction++;scope.launch { scroll.animateScrollTo(0) } }
             Control(Ic.Next, "Succ") { go(1) }
             Control(Ic.Struct, "Strut", active = struct) { struct = !struct }
             Control(Ic.Lock, "Blocca", active = locked, alwaysOn = true) { locked = !locked }

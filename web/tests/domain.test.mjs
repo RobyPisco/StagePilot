@@ -7,6 +7,9 @@ import {
   mergeSongDraft,
   songDefaults,
   passage,
+  buildAnchorPoints,
+  scrollYAtTime,
+  timeAtScrollY,
 } from "../src/domain.ts";
 
 test("deleting one song removes every reference but preserves pauses and other songs", () => {
@@ -49,4 +52,17 @@ test("editing a draft preserves independent device edits and rejects same-field 
     mergeSongDraft(base, { ...base, bpm: 100 }, { ...base, bpm: 110 }),
   );
   assert.equal(passage("# A\n[Am]x\n# B\n[F]y", "B"), "# B\n[F]y");
+});
+test("time anchors interpolate scroll position piece-by-piece and invert cleanly", () => {
+  const cues = [
+    { line: 0, sec: 10, label: "Verse" },
+    { line: 5, sec: 40, label: "Chorus" },
+  ];
+  const pts = buildAnchorPoints(cues, { 0: 100, 5: 700 }, 1000, 70);
+  assert.equal(scrollYAtTime(0, pts, 1000), 0);
+  assert.equal(scrollYAtTime(10, pts, 1000), 100);
+  assert.equal(scrollYAtTime(25, pts, 1000), 400);
+  assert.equal(scrollYAtTime(40, pts, 1000), 700);
+  assert.equal(scrollYAtTime(70, pts, 1000), 1000);
+  assert.equal(Math.round(timeAtScrollY(400, pts)), 25);
 });
