@@ -14,8 +14,8 @@ android {
         // Android 10: il Fire HD 8 di prova Ã¨ LineageOS 17.1 (SDK 29)
         minSdk = 29
         targetSdk = 35
-        versionCode = 6
-        versionName = "0.2.1"
+        versionCode = 7
+        versionName = "0.2.2"
         testInstrumentationRunner = "it.stagepilot.app.SmokeInstrumentation"
     }
 
@@ -43,6 +43,7 @@ android {
 
 dependencies {
     implementation("org.nanohttpd:nanohttpd:2.3.1")
+    implementation("com.google.zxing:core:3.5.3")
     val composeBom = platform("androidx.compose:compose-bom:2025.08.01")
     implementation(composeBom)
     implementation("androidx.compose.ui:ui")

@@ -1314,7 +1314,8 @@ function Stage({
     [recording, setRecording] = useState(false),
     [recRunning, setRecRunning] = useState(false),
     [recSec, setRecSec] = useState(0),
-    [recDraft, setRecDraft] = useState<TimeAnchor[]>([]);
+    [recDraft, setRecDraft] = useState<TimeAnchor[]>([]),
+    [activeLine, setActiveLine] = useState<number | null>(null);
   const sheet = useRef<HTMLDivElement>(null),
     clockRef = useRef(0),
     recSecRef = useRef(0),
@@ -1363,6 +1364,18 @@ function Stage({
       [...prev, { line: lineIdx, sec: t, label: label.slice(0, 36) }].sort(
         (a, b) => a.sec - b.sec,
       ),
+    );
+  }
+  function adjustLine(lineIdx: number, deltaSec: number) {
+    if (!recording) return;
+    setRecDraft((prev) =>
+      prev
+        .map((c) =>
+          c.line === lineIdx
+            ? { ...c, sec: Math.max(0, Math.round((c.sec + deltaSec) * 10) / 10) }
+            : c,
+        )
+        .sort((a, b) => a.sec - b.sec),
     );
   }
   function go(n: number) {
@@ -1415,6 +1428,11 @@ function Stage({
       if (pts.length) {
         clockRef.current = (performance.now() - startedAt) / 1000;
         node.scrollTop = scrollYAtTime(clockRef.current, pts, maxS);
+        const cur = song?.cues?.reduce<number | null>(
+          (acc, c) => (c.sec <= clockRef.current ? c.line : acc),
+          null,
+        ) ?? null;
+        setActiveLine((prev) => (prev === cur ? prev : cur));
         if (clockRef.current >= pts[pts.length - 1].sec && node.scrollTop >= maxS - 1) {
           setPlaying(false);
           return;
@@ -1589,8 +1607,10 @@ function Stage({
             body={song.body}
             steps={steps}
             cues={recording ? recDraft : song.cues}
+            activeLine={playing ? activeLine : null}
             recording={recording}
             onStampLine={stampLine}
+            onAdjustLine={adjustLine}
           />
         ) : (
           <div className="sp-empty">

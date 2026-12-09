@@ -30,8 +30,10 @@ import it.stagepilot.app.data.*
             Text(if(state.role=="leader")"SEI IL CAPOFILA" else "SEGUI IL CAPOFILA",color=Palco.Amber,fontFamily=Sans,fontSize=13.sp)
             Text(state.library?.db?.band?.curSet?.name.orEmpty(),fontFamily=Sans,fontSize=25.sp,color=Palco.Ink)
             if(state.role=="leader") {
+                val joinUrl = "http://${state.address}/?code=${state.code}"
                 Text("Indirizzo: ${state.address}\nCodice: ${state.code}",fontFamily=Mono,fontSize=21.sp,color=Palco.Ink)
-                Text("${state.peers} tablet collegati. Gli altri entrano con questi dati. La scaletta resta fissata per questa sessione.",fontFamily=Sans,fontSize=15.sp,color=Palco.Dim)
+                QrCodeBox(joinUrl, size = 188.dp)
+                Text("${state.peers} dispositivi collegati. Inquadra il QR con iPad, iPhone o smartphone sulla stessa Wi-Fi per seguire subito dal browser, oppure inserisci indirizzo e codice su un altro tablet StagePilot.",fontFamily=Sans,fontSize=15.sp,color=Palco.Dim)
             }
             AmberButton(if(state.role=="leader")"Apri il palco e guida" else "Apri il palco") {onStage()}
             GhostButton("Termina / esci dalla sessione",danger=true){controller.stop()}

@@ -175,6 +175,14 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
         recDraft = (recDraft + TimeAnchor(lineIdx, t, label.take(36))).sortedBy { it.sec }
     }
 
+    fun adjustCue(lineIdx: Int, deltaSec: Double) {
+        if (!recordingCues || lineIdx < 0) return
+        recDraft = recDraft.map { c ->
+            if (c.line == lineIdx) c.copy(sec = (kotlin.math.round((c.sec + deltaSec) * 10.0) / 10.0).coerceAtLeast(0.0))
+            else c
+        }.sortedBy { it.sec }
+    }
+
     fun togglePlay() {
         freeReading()
         if (entry !is Entry.Track || recordingCues) return
@@ -472,6 +480,9 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
                         val activeCues = remember(recordingCues, recDraft, song.cues) {
                             (if (recordingCues) recDraft else song.cues).associateBy { it.line }
                         }
+                        val activeCueLine = if (!recordingCues && playing && song.cues.isNotEmpty()) {
+                            song.cues.lastOrNull { it.sec <= songClockSec }?.line
+                        } else null
                         val seen = mutableSetOf<String>()
                         lines.forEach { (sourceLine, l) ->
                             if (l is SheetLine.Blank) {
@@ -479,6 +490,7 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
                             } else {
                                 val isFirstSection = l is SheetLine.Section && seen.add(l.text)
                                 val cue = activeCues[sourceLine]
+                                val isNow = activeCueLine == sourceLine
                                 val cueLabel = when (l) {
                                     is SheetLine.Section -> l.text
                                     is SheetLine.Lyric -> l.segs.joinToString("") { it.text }.trim().ifBlank { l.segs.joinToString(" ") { it.chord }.trim() }
@@ -495,28 +507,63 @@ fun LiveScreen(db: DB, startIndex: Int, store: Store, onClose: () -> Unit, liveS
                                             if (isFirstSection && l is SheetLine.Section) sectionOffsets[l.text] = y
                                         }
                                         .then(
-                                            if (recordingCues) Modifier
-                                                .clip(RoundedCornerShape(6.dp))
-                                                .background(if (cue != null) Palco.AmberDeep else androidx.compose.ui.graphics.Color.Transparent)
-                                                .clickable { stampLine(sourceLine, cueLabel) }
-                                            else Modifier
+                                            when {
+                                                recordingCues -> Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(if (cue != null) Palco.AmberDeep else androidx.compose.ui.graphics.Color.Transparent)
+                                                    .clickable { stampLine(sourceLine, cueLabel) }
+                                                isNow -> Modifier
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Palco.AmberDeep)
+                                                else -> Modifier
+                                            }
                                         ),
                                     verticalAlignment = Alignment.CenterVertically,
                                 ) {
                                     Box(Modifier.weight(1f)) { SheetLineView(l, opt.fs, opt.caps) }
                                     if (cue != null) {
+                                        if (recordingCues) {
+                                            Text(
+                                                "−",
+                                                color = Palco.Amber,
+                                                fontFamily = Mono,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                modifier = Modifier
+                                                    .padding(start = 4.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Palco.Panel)
+                                                    .clickable { adjustCue(sourceLine, -0.5) }
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
                                         Text(
-                                            mmss(cue.sec.toInt()),
-                                            color = if (recordingCues) Palco.OnAmber else Palco.Amber,
+                                            mmss(cue.sec.toInt()) + if (recordingCues) ".${((cue.sec * 10).toInt() % 10)}" else "",
+                                            color = if (recordingCues || isNow) Palco.OnAmber else Palco.Amber,
                                             fontFamily = Mono,
                                             fontWeight = FontWeight.SemiBold,
                                             fontSize = 11.sp,
                                             modifier = Modifier
-                                                .padding(start = 6.dp)
+                                                .padding(start = 4.dp)
                                                 .clip(RoundedCornerShape(6.dp))
-                                                .background(if (recordingCues) Palco.Amber else Palco.AmberDeep)
+                                                .background(if (recordingCues || isNow) Palco.Amber else Palco.AmberDeep)
                                                 .padding(horizontal = 6.dp, vertical = 2.dp),
                                         )
+                                        if (recordingCues) {
+                                            Text(
+                                                "+",
+                                                color = Palco.Amber,
+                                                fontFamily = Mono,
+                                                fontWeight = FontWeight.Bold,
+                                                fontSize = 13.sp,
+                                                modifier = Modifier
+                                                    .padding(start = 4.dp)
+                                                    .clip(RoundedCornerShape(6.dp))
+                                                    .background(Palco.Panel)
+                                                    .clickable { adjustCue(sourceLine, +0.5) }
+                                                    .padding(horizontal = 7.dp, vertical = 2.dp),
+                                            )
+                                        }
                                     }
                                 }
                             }
